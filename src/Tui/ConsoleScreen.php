@@ -45,7 +45,7 @@ use Milpa\Console\State\InspectableSections;
  */
 final class ConsoleScreen
 {
-    private readonly RetainedTuiLoop $loop;
+    private RetainedTuiLoop $loop;
 
     /** The words this screen shows — the host's when it has a language, English otherwise. */
     private readonly ScreenLabels $labels;

@@ -58,7 +58,7 @@ use Psr\Container\ContainerInterface;
  */
 final class OperationScreen
 {
-    private readonly RetainedTuiLoop $loop;
+    private RetainedTuiLoop $loop;
 
     /** @var array<string, string> lo tecleado por campo */
     private array $valores = [];

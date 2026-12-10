@@ -41,7 +41,7 @@ use Psr\Container\ContainerInterface;
  */
 final class OperationsScreen
 {
-    private readonly RetainedTuiLoop $loop;
+    private RetainedTuiLoop $loop;
 
     /** @var list<Operation> */
     private array $operaciones;

@@ -29,8 +29,8 @@ final class SchemaCoercer
      * schema wanted an integer. Coercing before the consent gate is deliberate: the signature
      * covers the typed arguments, which are the ones the handler receives.
      *
-     * @param array<string, mixed>                           $inputSchema JSON-Schema-shaped
-     * @param array<string, string|array<int|string, mixed>> $raw         raw string/array inputs
+     * @param array<string, mixed>                                               $inputSchema JSON-Schema-shaped
+     * @param array<string, string|int|float|bool|null|array<int|string, mixed>> $raw         raw string, scalar, null, or array inputs
      *
      * @return array<string, mixed> typed input
      *
@@ -67,6 +67,11 @@ final class SchemaCoercer
                 continue;
             }
 
+            if ($raw[$name] === null && ($spec['nullable'] ?? false) === true) {
+                $out[$name] = null;
+                continue;
+            }
+
             try {
                 $value = \is_array($declared) && $declared !== []
                     ? $this->coerceToOneOf($raw[$name], array_values(array_filter($declared, \is_string(...))), $spec)
@@ -81,6 +86,12 @@ final class SchemaCoercer
                 continue;
             }
 
+            $constraintError = $this->validateConstraints($name, $value, $spec);
+            if ($constraintError !== null) {
+                $errors[] = $constraintError;
+                continue;
+            }
+
             $out[$name] = $value;
         }
 
@@ -89,6 +100,35 @@ final class SchemaCoercer
         }
 
         return $out;
+    }
+
+    /**
+     * Validates scalar range and length bounds (`minLength`, `maxLength`, `minimum`, `maximum`)
+     * for parity with `milpa/tool-runtime`'s `SchemaValidator` (greenhouse decisions/0650).
+     *
+     * @param array<string, mixed> $spec
+     */
+    private function validateConstraints(string $name, mixed $value, array $spec): ?string
+    {
+        if (\is_string($value)) {
+            if (isset($spec['minLength']) && \is_int($spec['minLength']) && mb_strlen($value) < $spec['minLength']) {
+                return "field '{$name}': string too short (min: {$spec['minLength']})";
+            }
+            if (isset($spec['maxLength']) && \is_int($spec['maxLength']) && mb_strlen($value) > $spec['maxLength']) {
+                return "field '{$name}': string too long (max: {$spec['maxLength']})";
+            }
+        }
+
+        if (\is_int($value) || \is_float($value)) {
+            if (isset($spec['minimum']) && (\is_int($spec['minimum']) || \is_float($spec['minimum'])) && $value < $spec['minimum']) {
+                return "field '{$name}': value too small (min: {$spec['minimum']})";
+            }
+            if (isset($spec['maximum']) && (\is_int($spec['maximum']) || \is_float($spec['maximum'])) && $value > $spec['maximum']) {
+                return "field '{$name}': value too large (max: {$spec['maximum']})";
+            }
+        }
+
+        return null;
     }
 
     /**

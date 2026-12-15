@@ -16,9 +16,12 @@ namespace Milpa\Console\Tui;
 
 use Milpa\Command\Operation;
 use Milpa\Console\Consent;
+use Milpa\Console\McpProjector;
+use Milpa\Console\OperationPermissionPolicy;
+use Milpa\Console\OperationRunner;
+use Milpa\Console\PermissionCallPolicy;
 use Milpa\Console\Rendering\CliRenderer;
 use Milpa\Console\Rendering\PlainTextCliRenderer;
-use Milpa\Console\OperationRunner;
 use Milpa\Console\SchemaCoercer;
 use Milpa\Console\SchemaCoercionException;
 use Milpa\Console\TuiProjector;
@@ -29,6 +32,10 @@ use Milpa\Live\Tui\RetainedTuiRenderer;
 use Milpa\Live\Tui\SimpleTuiLayoutEngine;
 use Milpa\Live\Tui\TuiNodeRendererRegistry;
 use Milpa\Live\ValueObjects\Tui\TuiNode;
+use Milpa\ToolRuntime\Contracts\CallPolicy;
+use Milpa\ToolRuntime\Contracts\ToolContext;
+use Milpa\ToolRuntime\PolicyGate;
+use Milpa\ToolRuntime\ToolDefinition;
 use Psr\Container\ContainerInterface;
 
 /**
@@ -267,6 +274,15 @@ final class OperationScreen
             return;
         }
 
+        $denial = $this->admit($entrada);
+        if ($denial !== null) {
+            $this->estado = 'corrida';
+            $this->ok = false;
+            $this->salida = $this->renderer->presentError($denial);
+
+            return;
+        }
+
         try {
             $resultado = (new OperationRunner($this->container, $this->dispatcher))->run($this->operacion, $entrada, 'tui', null, $this->authority);
         } catch (\Throwable $e) {
@@ -282,10 +298,64 @@ final class OperationScreen
         $this->salida = $this->renderer->present($resultado, $this->ok);
     }
 
+    /**
+     * Enforces scope (`PolicyGate` / `CallPolicy`) and permission (`OperationPermissionPolicy`)
+     * admission matching `CliRunner::admit()`, so standalone `OperationScreen` never bypasses
+     * host authorization gates (greenhouse decisions/0650).
+     *
+     * @param array<string, mixed> $input
+     */
+    private function admit(array $input): ?string
+    {
+        $caller = $this->authority ?? ToolContext::cli();
+        $policy = new PolicyGate();
+        $hostPolicy = $this->container->has(CallPolicy::class)
+            ? $this->container->get(CallPolicy::class)
+            : null;
+        if ($hostPolicy instanceof CallPolicy) {
+            $policy->setCallPolicy($hostPolicy);
+        }
+
+        $tool = new ToolDefinition(
+            McpProjector::toolName($this->operacion->name),
+            $this->operacion->description,
+            $this->operacion->inputSchema ?? [],
+            $this->operacion->handler,
+            scopes: $this->operacion->scopes,
+            mutating: $this->operacion->mutating,
+        );
+
+        $scope = $policy->authorizeCall($caller, $tool, $input);
+        if (!$scope->allowed) {
+            return (string) ($scope->reason ?? 'Unauthorized.');
+        }
+
+        if ($this->operacion->permission === null || $caller->hasScope('*')) {
+            return null;
+        }
+
+        $judge = $this->container->has(OperationPermissionPolicy::class)
+            ? $this->container->get(OperationPermissionPolicy::class)
+            : null;
+        if (!$judge instanceof OperationPermissionPolicy) {
+            return \sprintf(
+                "Operation '%s' requires the permission '%s' and this host wired no %s to judge '%s'. Nothing ran.",
+                $this->operacion->name,
+                $this->operacion->permission,
+                OperationPermissionPolicy::class,
+                $caller->principal,
+            );
+        }
+
+        $verdict = PermissionCallPolicy::judge($judge, $this->operacion, $caller, $input);
+
+        return $verdict->allowed ? null : (string) ($verdict->reason ?? 'Permission denied.');
+    }
+
     /** La línea de terminal equivalente, con lo que ya se tecleó y `--sign`. */
     private function lineaCli(): string
     {
-        $linea = 'coa ' . str_replace(['_', '.'], ':', $this->operacion->name);
+        $linea = 'php bin/coa ' . str_replace(['_', '.'], ':', $this->operacion->name);
         foreach ($this->valores as $nombre => $valor) {
             if ($valor !== '') {
                 $linea .= ' --' . str_replace('_', '-', $nombre) . '=' . escapeshellarg($valor);
@@ -353,9 +423,9 @@ final class OperationScreen
             ]);
         }
 
-        if ($this->operacion->mutating) {
+        if ($this->operacion->mutating || Consent::demanded($this->operacion)) {
             $hijos[] = new TuiNode('muta', 'text', props: [
-                'text' => $this->operacion->requiresConfirmation
+                'text' => Consent::demanded($this->operacion)
                     ? '  ⚠ mutates and needs a signature — not run from here'
                     : '  ⚠ this operation changes something',
             ]);

@@ -299,6 +299,8 @@ final class HttpProjector implements SurfaceProjector
         $actor = \is_object($auth) && property_exists($auth, 'actor') ? $auth->actor : null;
         $actorId = \is_object($actor) && property_exists($actor, 'id') && \is_string($actor->id) ? $actor->id : null;
 
+        $correlationId = $this->correlationIdOf($request);
+
         if ($actorId !== null && $actorId !== '') {
             return InvocationContext::web(
                 actor: 'actor:' . $actorId,
@@ -306,7 +308,7 @@ final class HttpProjector implements SurfaceProjector
                 // operación se nombra a sí misma como la decisión bajo la que corrió.
                 authorizationId: $op->name,
                 executor: $ejecutor,
-                correlationId: $request->getHeaderLine('X-Request-Id') ?: null,
+                correlationId: $correlationId,
             );
         }
 
@@ -315,8 +317,37 @@ final class HttpProjector implements SurfaceProjector
             verified: false,
             channel: 'web',
             executor: $ejecutor,
-            correlationId: $request->getHeaderLine('X-Request-Id') ?: null,
+            correlationId: $correlationId,
         );
+    }
+
+    /**
+     * Resolves an inbound HTTP correlation identifier without coupling to `milpa/telemetry`:
+     * prefers a telemetry request attribute when present, then `X-Correlation-Id`, `X-Request-Id`,
+     * and finally the 32-hex W3C `traceparent` trace-id (greenhouse decisions/0650).
+     */
+    private function correlationIdOf(ServerRequestInterface $request): ?string
+    {
+        $telemetry = $request->getAttribute('milpa.telemetry.context');
+        if (\is_object($telemetry) && property_exists($telemetry, 'correlationId') && \is_string($telemetry->correlationId) && $telemetry->correlationId !== '') {
+            return $telemetry->correlationId;
+        }
+
+        foreach (['X-Correlation-Id', 'X-Request-Id'] as $header) {
+            $value = trim($request->getHeaderLine($header));
+            if ($value !== '') {
+                return $value;
+            }
+        }
+
+        $traceparent = trim($request->getHeaderLine('traceparent'));
+        if ($traceparent !== '' && preg_match('/^00-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$/', strtolower($traceparent), $m) === 1) {
+            if ($m[1] !== str_repeat('0', 32) && $m[2] !== str_repeat('0', 16)) {
+                return $m[1];
+            }
+        }
+
+        return null;
     }
 
     /**

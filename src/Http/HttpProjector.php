@@ -226,6 +226,24 @@ final class HttpProjector implements SurfaceProjector
             }
         }
 
+        // Check each source before merging. A matching body must never hide a conflicting query.
+        $raw = $parameters;
+        foreach ([$request->getQueryParams(), $this->bodyParameters($request)] as $source) {
+            foreach ($source as $key => $value) {
+                if (!\is_string($key)) {
+                    continue;
+                }
+                if (isset($parameters[$key])) {
+                    $candidate = \is_int($value) ? (string) $value : $value;
+                    if ($candidate !== $parameters[$key]) {
+                        return $this->json(422, ['errors' => ["field '{$key}' conflicts with the matched path parameter"]]);
+                    }
+                    continue;
+                }
+                $raw[$key] = $value;
+            }
+        }
+
         if (Consent::demanded($op)) {
             $token = $request->getHeaderLine('Confirm-Token');
             if ($token === '') {
@@ -240,31 +258,6 @@ final class HttpProjector implements SurfaceProjector
                     'error' => 'invalid or expired confirmation token',
                     'confirm_token' => $this->tokens->issue($op->name),
                 ]);
-            }
-        }
-
-        $raw = $parameters;
-        foreach ($request->getQueryParams() as $key => $value) {
-            $raw[$key] = $value;
-        }
-        $contentType = strtolower(trim(explode(';', $request->getHeaderLine('Content-Type'))[0]));
-        if ($contentType === 'application/x-www-form-urlencoded') {
-            $parsed = $request->getParsedBody();
-            if (\is_array($parsed) && $parsed !== []) {
-                $body = $parsed;
-            } else {
-                $body = [];
-                parse_str((string) $request->getBody(), $body);
-            }
-        } else {
-            /** @var mixed $body */
-            $body = json_decode((string) $request->getBody(), true);
-        }
-        if (\is_array($body)) {
-            foreach ($body as $key => $value) {
-                if (\is_string($key)) {
-                    $raw[$key] = $value;
-                }
             }
         }
 
@@ -299,6 +292,25 @@ final class HttpProjector implements SurfaceProjector
         $status = $op->mutating && $this->methodFor($op) === HttpMethod::POST ? 201 : 200;
 
         return $this->json($status, $data);
+    }
+
+    /** @return array<array-key, mixed> */
+    private function bodyParameters(ServerRequestInterface $request): array
+    {
+        $contentType = strtolower(trim(explode(';', $request->getHeaderLine('Content-Type'))[0]));
+        if ($contentType === 'application/x-www-form-urlencoded') {
+            $parsed = $request->getParsedBody();
+            if (\is_array($parsed) && $parsed !== []) {
+                return $parsed;
+            }
+            parse_str((string) $request->getBody(), $fields);
+
+            return $fields;
+        }
+
+        $body = json_decode((string) $request->getBody(), true);
+
+        return \is_array($body) ? $body : [];
     }
 
     /**

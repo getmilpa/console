@@ -18,6 +18,7 @@ use Milpa\Console\CliRunner;
 use Milpa\Console\ExplainsSigningFailure;
 use Milpa\Console\SigningFailure;
 use Milpa\Console\OperationSigner;
+use Milpa\Console\Rendering\JsonCliRenderer;
 use Milpa\Command\Effect\Authority;
 use Milpa\Command\Effect\EffectProfile;
 use Milpa\Command\Effect\Externality;
@@ -216,6 +217,19 @@ final class CliProjectorSignatureGateTest extends TestCase
 
         self::assertSame(1, $exit);
         self::assertNull($this->ranWith);
+    }
+
+    public function testJsonSignatureRefusalsAreSingleErrorDocuments(): void
+    {
+        $runner = new CliRunner(signer: $this->signer(secondsAgo: null), renderer: new JsonCliRenderer());
+        foreach ([['--name=MailPlugin'], ['--name=MailPlugin', '--sign']] as $argv) {
+            self::assertSame(1, $this->project($runner, $argv));
+            self::assertNull($this->ranWith);
+            self::assertCount(1, $this->out);
+            $response = json_decode($this->printed(), true, 8, JSON_THROW_ON_ERROR);
+            self::assertFalse($response['ok']);
+            self::assertStringContainsString(\in_array('--sign', $argv, true) ? 'Nothing was signed' : 'Re-run with --sign', $response['error']);
+        }
     }
 
     public function test_a_declined_or_missing_key_stops_the_operation(): void

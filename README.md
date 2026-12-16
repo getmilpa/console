@@ -71,6 +71,15 @@ unknown properties. This is transport coercion, not full JSON Schema validation:
 remain responsible for validating their nested input contract. HTTP's associative JSON decode
 represents both an empty object and an empty list as `[]`; the coercer cannot distinguish them.
 
+## Matched path parameters
+
+`HttpProjector` keeps the values matched by the router. A query string, JSON object or
+URL-encoded form can repeat a path parameter with the same string or its canonical integer
+equivalent. For a path value of `42`, JSON `42` and `"42"` match. A different value, including
+`"042"`, returns HTTP 422 before the handler runs or a confirmation token is spent.
+The projector checks the query and body separately. Body fields still take precedence over
+query fields for names outside the path.
+
 ## Consent names the call
 
 On a terminal, `requiresConfirmation: true` is not a `--yes` flag. A flag consents in the abstract —
@@ -81,6 +90,11 @@ strings into the types the schema declares before any of that, so what gets sign
 The pieces are seams, not concretions: `OperationSigner` is the port,
 [`GnupgOperationSigner`](src/GnupgOperationSigner.php) an adapter, and verification and nonce
 spending live behind `milpa/tool-runtime`'s `OperationAuthorizer`.
+
+With `JsonCliRenderer`, a signed call sends human receipts and receipt storage warnings to
+stderr. Stdout carries one JSON document for the result or refusal. A signature refusal exits
+with code 1 and includes `ok: false` and an `error` message. Handlers that return an integer
+exit code retain responsibility for their own output.
 
 `CliRunner` accepts a `signerAuthority` resolver for the verified current signer. A recognized
 signer's scopes pass through the shared `PolicyGate` before any handler receives a grant.

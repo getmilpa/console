@@ -148,7 +148,7 @@ final class HttpProjector implements SurfaceProjector
     public function project(Operation $op): HttpRouteModel
     {
         return new HttpRouteModel(
-            method: $op->mutating ? HttpMethod::POST->value : HttpMethod::GET->value,
+            method: $this->methodFor($op)->value,
             path: $this->pathFor($op),
             name: $op->name,
             scopes: $op->scopes,
@@ -167,13 +167,30 @@ final class HttpProjector implements SurfaceProjector
         foreach ($this->operations as $op) {
             $routes[] = new Route(
                 path: $this->pathFor($op),
-                methods: $op->mutating ? HttpMethod::POST : HttpMethod::GET,
+                methods: $this->methodFor($op),
                 name: $op->name,
                 handler: new HandlerReference(self::class, 'handle'),
             );
         }
 
         return $routes;
+    }
+
+    /**
+     * Resolves the HTTP verb for an operation: honors an explicit `httpMethod` when declared on
+     * the installed `milpa/command` contract, otherwise derives `POST` for mutating and `GET` for reads.
+     */
+    private function methodFor(Operation $op): HttpMethod
+    {
+        $declaredMethod = get_object_vars($op)['httpMethod'] ?? null;
+        if (\is_string($declaredMethod) && $declaredMethod !== '') {
+            $declared = HttpMethod::tryFrom(strtoupper($declaredMethod));
+            if ($declared !== null) {
+                return $declared;
+            }
+        }
+
+        return $op->mutating ? HttpMethod::POST : HttpMethod::GET;
     }
 
     /** Atiende una petición ya ruteada: autoriza, confirma, valida, ejecuta y serializa. */
@@ -230,11 +247,24 @@ final class HttpProjector implements SurfaceProjector
         foreach ($request->getQueryParams() as $key => $value) {
             $raw[$key] = $value;
         }
-        /** @var mixed $body */
-        $body = json_decode((string) $request->getBody(), true);
+        $contentType = strtolower(trim(explode(';', $request->getHeaderLine('Content-Type'))[0]));
+        if ($contentType === 'application/x-www-form-urlencoded') {
+            $parsed = $request->getParsedBody();
+            if (\is_array($parsed) && $parsed !== []) {
+                $body = $parsed;
+            } else {
+                $body = [];
+                parse_str((string) $request->getBody(), $body);
+            }
+        } else {
+            /** @var mixed $body */
+            $body = json_decode((string) $request->getBody(), true);
+        }
         if (\is_array($body)) {
             foreach ($body as $key => $value) {
-                $raw[$key] = $value;
+                if (\is_string($key)) {
+                    $raw[$key] = $value;
+                }
             }
         }
 
@@ -266,7 +296,9 @@ final class HttpProjector implements SurfaceProjector
             return $this->json(self::ANSWERED_NO, $data);
         }
 
-        return $this->json($op->mutating ? 201 : 200, $data);
+        $status = $op->mutating && $this->methodFor($op) === HttpMethod::POST ? 201 : 200;
+
+        return $this->json($status, $data);
     }
 
     /**

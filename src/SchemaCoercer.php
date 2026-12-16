@@ -103,8 +103,8 @@ final class SchemaCoercer
     }
 
     /**
-     * Validates scalar range and length bounds (`minLength`, `maxLength`, `minimum`, `maximum`)
-     * for parity with `milpa/tool-runtime`'s `SchemaValidator` (greenhouse decisions/0650).
+     * Validates scalar length, range, pattern, and format constraints (`minLength`, `maxLength`,
+     * `minimum`, `maximum`, `pattern`, `format`) across CLI and HTTP projections (greenhouse decisions/0650).
      *
      * @param array<string, mixed> $spec
      */
@@ -116,6 +116,19 @@ final class SchemaCoercer
             }
             if (isset($spec['maxLength']) && \is_int($spec['maxLength']) && mb_strlen($value) > $spec['maxLength']) {
                 return "field '{$name}': string too long (max: {$spec['maxLength']})";
+            }
+            if (isset($spec['pattern']) && \is_string($spec['pattern']) && $spec['pattern'] !== '') {
+                $regex = '/' . str_replace('/', '\\/', $spec['pattern']) . '/u';
+                $matched = @preg_match($regex, $value);
+                if ($matched === false) {
+                    return "field '{$name}': invalid pattern";
+                }
+                if ($matched !== 1) {
+                    return "field '{$name}': does not match pattern";
+                }
+            }
+            if (isset($spec['format']) && \is_string($spec['format']) && ! $this->matchesFormat($value, $spec['format'])) {
+                return "field '{$name}': invalid {$spec['format']} format";
             }
         }
 
@@ -129,6 +142,51 @@ final class SchemaCoercer
         }
 
         return null;
+    }
+
+    private function matchesFormat(string $value, string $format): bool
+    {
+        return match ($format) {
+            'email' => filter_var($value, \FILTER_VALIDATE_EMAIL) !== false,
+            'uuid' => preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i', $value) === 1,
+            'date' => $this->isValidDate($value),
+            'date-time' => $this->isValidDateTime($value),
+            'uri' => preg_match('/^[a-z][a-z0-9+.-]*:/i', $value) === 1 && filter_var($value, \FILTER_VALIDATE_URL) !== false,
+            default => true,
+        };
+    }
+
+    private function isValidDate(string $value): bool
+    {
+        if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $value) !== 1) {
+            return false;
+        }
+        $parsed = \DateTimeImmutable::createFromFormat('!Y-m-d', $value);
+
+        return $parsed !== false && $parsed->format('Y-m-d') === $value;
+    }
+
+    private function isValidDateTime(string $value): bool
+    {
+        if (preg_match('/^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i', $value, $matches) !== 1) {
+            return false;
+        }
+        if (! $this->isValidDate($matches[1])) {
+            return false;
+        }
+        $hour = (int) $matches[2];
+        $minute = (int) $matches[3];
+        $second = (int) $matches[4];
+        if ($hour > 23 || $minute > 59 || $second > 59) {
+            return false;
+        }
+        try {
+            new \DateTimeImmutable($value);
+
+            return true;
+        } catch (\Throwable) {
+            return false;
+        }
     }
 
     /**

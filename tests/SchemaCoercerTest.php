@@ -338,4 +338,67 @@ final class SchemaCoercerTest extends TestCase
 
         self::assertSame(['value' => '1'], $this->coercer->coerce($schema, ['value' => true]));
     }
+
+    public function testValidatesPatternAndClosedSemanticFormats(): void
+    {
+        $schema = [
+            'type' => 'object',
+            'properties' => [
+                'slug' => ['type' => 'string', 'pattern' => '^[a-z0-9-]+$'],
+                'email' => ['type' => 'string', 'format' => 'email'],
+                'id' => ['type' => 'string', 'format' => 'uuid'],
+                'born' => ['type' => 'string', 'format' => 'date'],
+                'seen' => ['type' => 'string', 'format' => 'date-time'],
+                'site' => ['type' => 'string', 'format' => 'uri'],
+            ],
+        ];
+
+        $valid = $this->coercer->coerce($schema, [
+            'slug' => 'iron-gym-01',
+            'email' => 'coach@example.com',
+            'id' => '550e8400-e29b-41d4-a716-446655440000',
+            'born' => '2026-02-28',
+            'seen' => '2026-02-28T14:30:00+00:00',
+            'site' => 'https://milpahq.com/docs',
+        ]);
+        self::assertSame('iron-gym-01', $valid['slug']);
+        self::assertSame('coach@example.com', $valid['email']);
+
+        try {
+            $this->coercer->coerce($schema, [
+                'slug' => 'BAD SLUG!',
+                'email' => 'not-an-email',
+                'id' => 'not-a-uuid',
+                'born' => '2026-02-30',
+                'seen' => '2026-02-28T25:00:00Z',
+                'site' => 'just-text',
+            ]);
+            self::fail('Expected SchemaCoercionException for invalid pattern and formats.');
+        } catch (SchemaCoercionException $e) {
+            self::assertCount(6, $e->errors);
+            self::assertSame("field 'slug': does not match pattern", $e->errors[0]);
+            self::assertSame("field 'email': invalid email format", $e->errors[1]);
+            self::assertSame("field 'id': invalid uuid format", $e->errors[2]);
+            self::assertSame("field 'born': invalid date format", $e->errors[3]);
+            self::assertSame("field 'seen': invalid date-time format", $e->errors[4]);
+            self::assertSame("field 'site': invalid uri format", $e->errors[5]);
+        }
+    }
+
+    public function testInvalidPatternReportsCleanConstraintError(): void
+    {
+        $schema = [
+            'type' => 'object',
+            'properties' => [
+                'code' => ['type' => 'string', 'pattern' => '[broken'],
+            ],
+        ];
+
+        try {
+            $this->coercer->coerce($schema, ['code' => 'abc']);
+            self::fail('Expected invalid pattern to fail coercion.');
+        } catch (SchemaCoercionException $e) {
+            self::assertSame(["field 'code': invalid pattern"], $e->errors);
+        }
+    }
 }

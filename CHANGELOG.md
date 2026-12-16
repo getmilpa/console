@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.26.0](https://github.com/getmilpa/console/compare/v0.25.3...v0.26.0) (2026-12-16)
+
+
+### Features
+
+* pattern/format coercion and REST HTTP verbs + form bodies in HttpProjector ([#116](https://github.com/getmilpa/console/issues/116)) ([a0a7c9d](https://github.com/getmilpa/console/commit/a0a7c9d0e80fabc741133e7afd9cc5d14a8c180a))
+
 ## [0.25.3](https://github.com/getmilpa/console/compare/v0.25.2...v0.25.3) (2026-12-15)
 
 

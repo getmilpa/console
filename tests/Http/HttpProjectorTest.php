@@ -585,4 +585,94 @@ final class HttpProjectorTest extends TestCase
         self::assertSame('web', $ctx->channel);
         self::assertSame('agent:answer', $ctx->authorizationId, 'la decisión que autorizó tiene nombre');
     }
+
+    public function testHonorsDeclaredHttpMethodForPutPatchDeleteAndReturns200(): void
+    {
+        $patchOp = new readonly class () extends Operation {
+            public ?string $httpMethod;
+
+            public function __construct()
+            {
+                $this->httpMethod = 'PATCH';
+                parent::__construct(
+                    name: 'posts:update',
+                    description: 'Patch a post',
+                    handler: static fn (array $i): array => ['updated' => true] + $i,
+                    inputSchema: ['type' => 'object', 'properties' => [
+                        'id' => ['type' => 'string'],
+                        'title' => ['type' => 'string'],
+                    ], 'required' => ['id', 'title']],
+                    mutating: true,
+                    path: '/posts/{id}',
+                    effects: new EffectProfile(
+                        mutation: Mutation::Persistent,
+                        externality: Externality::None,
+                        reversibility: Reversibility::ManualRecovery,
+                        authority: Authority::WriteAsUser,
+                        subject: Subject::Data,
+                    ),
+                );
+            }
+        };
+
+        $projector = $this->projector($patchOp);
+        self::assertSame('PATCH', $projector->project($patchOp)->method);
+        $routes = $projector->routes();
+        self::assertSame([HttpMethod::PATCH], $routes[0]->methods);
+
+        $request = (new ServerRequest('PATCH', '/posts/42', ['Content-Type' => 'application/json'], '{"title":"Updated"}'))
+            ->withAttribute(RouteResult::ATTRIBUTE, RouteResult::matched($routes[0], ['id' => '42']));
+        $response = $projector->handle($request);
+
+        self::assertSame(200, $response->getStatusCode());
+        self::assertSame(['updated' => true, 'id' => '42', 'title' => 'Updated'], json_decode((string) $response->getBody(), true));
+    }
+
+    public function testParsesFormUrlEncodedBodiesAlongsideJson(): void
+    {
+        $op = new Operation(
+            name: 'contacts:create',
+            description: 'Create contact',
+            handler: static fn (array $i): array => $i,
+            inputSchema: ['type' => 'object', 'properties' => [
+                'email' => ['type' => 'string', 'format' => 'email'],
+                'age' => ['type' => 'integer', 'minimum' => 18],
+            ], 'required' => ['email', 'age']],
+            mutating: true,
+            path: '/contacts',
+            effects: new EffectProfile(
+                mutation: Mutation::Persistent,
+                externality: Externality::None,
+                reversibility: Reversibility::ManualRecovery,
+                authority: Authority::WriteAsUser,
+                subject: Subject::Data,
+            ),
+        );
+
+        $projector = $this->projector($op);
+        $route = $projector->routes()[0];
+
+        $formRequest = (new ServerRequest(
+            'POST',
+            '/contacts',
+            ['Content-Type' => 'application/x-www-form-urlencoded; charset=UTF-8'],
+            'email=dev%40milpahq.com&age=29',
+        ))->withAttribute(RouteResult::ATTRIBUTE, RouteResult::matched($route));
+
+        $response = $projector->handle($formRequest);
+        self::assertSame(201, $response->getStatusCode());
+        self::assertSame(['email' => 'dev@milpahq.com', 'age' => 29], json_decode((string) $response->getBody(), true));
+
+        $parsedBodyRequest = (new ServerRequest(
+            'POST',
+            '/contacts',
+            ['Content-Type' => 'application/x-www-form-urlencoded'],
+        ))
+            ->withParsedBody(['email' => 'parsed@milpahq.com', 'age' => '31'])
+            ->withAttribute(RouteResult::ATTRIBUTE, RouteResult::matched($route));
+
+        $parsedResponse = $projector->handle($parsedBodyRequest);
+        self::assertSame(201, $parsedResponse->getStatusCode());
+        self::assertSame(['email' => 'parsed@milpahq.com', 'age' => 31], json_decode((string) $parsedResponse->getBody(), true));
+    }
 }

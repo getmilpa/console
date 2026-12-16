@@ -588,44 +588,115 @@ final class HttpProjectorTest extends TestCase
 
     public function testHonorsDeclaredHttpMethodForPutPatchDeleteAndReturns200(): void
     {
-        $patchOp = new readonly class () extends Operation {
-            public ?string $httpMethod;
+        if (!property_exists(Operation::class, 'httpMethod')) {
+            self::markTestSkipped('Explicit HTTP methods require milpa/command 0.32 or later.');
+        }
 
-            public function __construct()
-            {
-                $this->httpMethod = 'PATCH';
-                parent::__construct(
-                    name: 'posts:update',
-                    description: 'Patch a post',
-                    handler: static fn (array $i): array => ['updated' => true] + $i,
-                    inputSchema: ['type' => 'object', 'properties' => [
-                        'id' => ['type' => 'string'],
-                        'title' => ['type' => 'string'],
-                    ], 'required' => ['id', 'title']],
-                    mutating: true,
-                    path: '/posts/{id}',
-                    effects: new EffectProfile(
-                        mutation: Mutation::Persistent,
-                        externality: Externality::None,
-                        reversibility: Reversibility::ManualRecovery,
-                        authority: Authority::WriteAsUser,
-                        subject: Subject::Data,
-                    ),
-                );
-            }
-        };
+        foreach ([HttpMethod::PUT, HttpMethod::PATCH, HttpMethod::DELETE] as $method) {
+            $op = new Operation(
+                name: 'posts:update',
+                description: 'Update a post',
+                handler: static fn (array $i): array => ['updated' => true] + $i,
+                inputSchema: ['type' => 'object', 'properties' => [
+                    'id' => ['type' => 'string'],
+                    'title' => ['type' => 'string'],
+                ], 'required' => ['id', 'title']],
+                mutating: true,
+                path: '/posts/{id}',
+                effects: new EffectProfile(
+                    mutation: Mutation::Persistent,
+                    externality: Externality::None,
+                    reversibility: Reversibility::ManualRecovery,
+                    authority: Authority::WriteAsUser,
+                    subject: Subject::Data,
+                ),
+                httpMethod: $method->value,
+            );
+            $projector = $this->projector($op);
+            self::assertSame($method->value, $projector->project($op)->method);
+            $route = $projector->routes()[0];
+            self::assertSame([$method], $route->methods);
 
-        $projector = $this->projector($patchOp);
-        self::assertSame('PATCH', $projector->project($patchOp)->method);
-        $routes = $projector->routes();
-        self::assertSame([HttpMethod::PATCH], $routes[0]->methods);
+            $request = (new ServerRequest($method->value, '/posts/42', ['Content-Type' => 'application/json'], '{"title":"Updated"}'))
+                ->withAttribute(RouteResult::ATTRIBUTE, RouteResult::matched($route, ['id' => '42']));
+            $response = $projector->handle($request);
 
-        $request = (new ServerRequest('PATCH', '/posts/42', ['Content-Type' => 'application/json'], '{"title":"Updated"}'))
-            ->withAttribute(RouteResult::ATTRIBUTE, RouteResult::matched($routes[0], ['id' => '42']));
-        $response = $projector->handle($request);
+            self::assertSame(200, $response->getStatusCode());
+            self::assertSame(['updated' => true, 'id' => '42', 'title' => 'Updated'], json_decode((string) $response->getBody(), true));
+        }
+    }
 
+    public function testConflictingPathParametersNeverReachTheHandler(): void
+    {
+        $calls = 0;
+        $op = new Operation(
+            name: 'posts:show',
+            description: 'Show a post',
+            handler: static function (array $input) use (&$calls): array {
+                ++$calls;
+
+                return $input;
+            },
+            inputSchema: ['type' => 'object', 'properties' => [
+                'id' => ['type' => ['string', 'integer']],
+                'label' => ['type' => 'string'],
+                'page' => ['type' => 'string'],
+            ]],
+            path: '/posts/{id}',
+            effects: EffectProfile::readOnly(),
+        );
+        $projector = $this->projector($op);
+        $request = (new ServerRequest('GET', '/posts/1'))
+            ->withAttribute(RouteResult::ATTRIBUTE, RouteResult::matched($projector->routes()[0], ['id' => '1']));
+        $form = $request->withHeader('Content-Type', 'application/x-www-form-urlencoded; charset=UTF-8');
+        $factory = new Psr17Factory();
+        $json = $request->withHeader('Content-Type', 'application/json');
+        foreach ([
+            'query' => $request->withQueryParams(['id' => '2']),
+            'leading zero' => $request->withQueryParams(['id' => '01']),
+            'array' => $request->withQueryParams(['id' => ['1']]),
+            'form' => $form->withBody($factory->createStream('id=2')),
+            'parsed form' => $form->withParsedBody(['id' => '2']),
+            'json' => $json->withBody($factory->createStream('{"id":2}')),
+            'boolean' => $json->withBody($factory->createStream('{"id":true}')),
+            'null' => $json->withBody($factory->createStream('{"id":null}')),
+            'float' => $json->withBody($factory->createStream('{"id":1.0}')),
+            'conflict masked by body' => $json->withQueryParams(['id' => '2'])->withBody($factory->createStream('{"id":1}')),
+        ] as $label => $case) {
+            $response = $projector->handle($case);
+            self::assertSame(422, $response->getStatusCode(), $label);
+            self::assertStringContainsString('id', json_decode((string) $response->getBody(), true)['errors'][0]);
+        }
+        self::assertSame(0, $calls);
+
+        $same = $json->withQueryParams(['id' => '1', 'label' => 'query', 'page' => '2'])
+            ->withBody($factory->createStream('{"id":1,"label":"body"}'));
+        $response = $projector->handle($same);
         self::assertSame(200, $response->getStatusCode());
-        self::assertSame(['updated' => true, 'id' => '42', 'title' => 'Updated'], json_decode((string) $response->getBody(), true));
+        self::assertSame(['id' => '1', 'label' => 'body', 'page' => '2'], json_decode((string) $response->getBody(), true));
+        self::assertSame(1, $calls);
+    }
+
+    public function testAConflictingPathParameterDoesNotSpendAConfirmationToken(): void
+    {
+        $op = new Operation(
+            name: 'posts:edit',
+            description: 'Edit a post',
+            handler: static fn (array $input): array => $input,
+            mutating: true,
+            requiresConfirmation: true,
+            path: '/posts/{id}',
+            effects: $this->createPostOperation()->effects,
+        );
+        $projector = $this->projector($op);
+        $request = (new ServerRequest('POST', '/posts/42'))
+            ->withAttribute(RouteResult::ATTRIBUTE, RouteResult::matched($projector->routes()[0], ['id' => '42']));
+        $challenge = $projector->handle($request);
+        self::assertSame(428, $challenge->getStatusCode());
+        $confirmed = $request->withHeader('Confirm-Token', json_decode((string) $challenge->getBody(), true)['confirm_token']);
+        self::assertSame(422, $projector->handle($confirmed->withQueryParams(['id' => '43']))->getStatusCode());
+        self::assertSame(201, $projector->handle($confirmed)->getStatusCode());
+        self::assertSame(428, $projector->handle($confirmed)->getStatusCode());
     }
 
     public function testParsesFormUrlEncodedBodiesAlongsideJson(): void

@@ -22,6 +22,7 @@ use Milpa\ToolRuntime\PolicyGate;
 use Milpa\ToolRuntime\Policy\AuthorizationResult;
 use Milpa\Interfaces\Event\MilpaEventDispatcherInterface;
 use Milpa\Console\Rendering\CliRenderer;
+use Milpa\Console\Rendering\JsonCliRenderer;
 use Milpa\Console\Rendering\PlainTextCliRenderer;
 use Milpa\Interfaces\Di\DIContainerInterface;
 use Milpa\Console\Identity\AuthorizationLedger;
@@ -50,11 +51,8 @@ use Milpa\ToolRuntime\Identity\OperationAuthorizer;
  * que ADR-0035 declara explícitamente fuera de su alcance. Sacarla es una decisión con su propio
  * ADR; mientras tanto queda nombrada aquí para que nadie la confunda con parte de ejecutar.
  *
- * Y por eso mismo la compuerta CONSERVA SU PROPIA VOZ: sus mensajes no pasan por el renderer. No es
- * un descuido — enrutarlos hoy congelaría su ubicación, porque un renderer que sabe pintar una
- * negativa de consentimiento es un renderer que da por sentado que el consentimiento vive aquí. Lo
- * que sí pasa por el renderer es lo que SÍ es de esta clase: el resultado de la operación y las
- * fallas de derivar su entrada. Queda dicho para que la diferencia se vea, no para que se olvide.
+ * The signature gate owns its wording. In JSON mode the renderer wraps a refusal as one error
+ * document, while the human receipt and any storage warning travel separately on stderr.
  */
 final class CliRunner
 {
@@ -113,13 +111,14 @@ final class CliRunner
                 : ($op->effects === null
                     ? 'never declared its effects (unclassified counts as the maximum)'
                     : 'demands consent');
-            $out("This operation {$why} and needs your authorization. Re-run with --sign.");
-            $out('');
-            $out('  --sign signs THIS call — the operation, these arguments, this host — with your');
-            $out('  key. The authorization cannot be presented for a different target, which is');
-            $out('  what a confirmation flag could never promise.');
-
-            return 1;
+            return $this->refuseSignature(
+                $out,
+                "This operation {$why} and needs your authorization. Re-run with --sign.",
+                '',
+                '  --sign signs THIS call — the operation, these arguments, this host — with your',
+                '  key. The authorization cannot be presented for a different target, which is',
+                '  what a confirmation flag could never promise.',
+            );
         }
 
         $host = gethostname() ?: 'unknown-host';
@@ -132,19 +131,14 @@ final class CliRunner
             // does not run, and neither is an error in the operation. A signer that can tell them
             // apart says which, and the one way out (greenhouse decisions/0551): on a new house the
             // usual case is no key at all, and «declined, or no key» left that person guessing.
-            $out('✗ Nothing was signed, so nothing was authorized.');
             $why = $signer instanceof ExplainsSigningFailure ? $signer->whyNotSigned() : null;
-            if ($why === null) {
-                $out('  Either the signature was declined, or no usable key was found.');
 
-                return 1;
-            }
-            $out('  ' . $why->reason);
-            foreach ($why->remedy as $line) {
-                $out('  ' . $line);
-            }
-
-            return 1;
+            return $this->refuseSignature(
+                $out,
+                '✗ Nothing was signed, so nothing was authorized.',
+                '  ' . ($why->reason ?? 'Either the signature was declined, or no usable key was found.'),
+                ...array_map(static fn (string $line): string => '  ' . $line, $why->remedy ?? []),
+            );
         }
 
         [$payload, $signature] = $signed;
@@ -166,13 +160,14 @@ final class CliRunner
             // leerlo» is a state, not a zero (greenhouse decisions/0312).
             $root = $container->has(AppRoot::class) ? $container->get(AppRoot::class) : null;
             if (! $root instanceof AppRoot || trim($root->path) === '') {
-                $out('✗ This app does not say where it lives, so an authorization cannot be spent.');
-                $out('');
-                $out('  The replay ledger has to be written somewhere this app owns. Register');
-                $out('  Milpa\\Plugin\\Contracts\\AppRoot in the container — `config/boot.php` does it');
-                $out('  in one line — or hand this runner an OperationAuthorizer of your own.');
-
-                return 1;
+                return $this->refuseSignature(
+                    $out,
+                    '✗ This app does not say where it lives, so an authorization cannot be spent.',
+                    '',
+                    '  The replay ledger has to be written somewhere this app owns. Register',
+                    '  Milpa\\Plugin\\Contracts\\AppRoot in the container — `config/boot.php` does it',
+                    '  in one line — or hand this runner an OperationAuthorizer of your own.',
+                );
             }
 
             $authorizer = new OperationAuthorizer(
@@ -183,9 +178,7 @@ final class CliRunner
 
         $verdict = $authorizer->authorize($op->name, $input, $host, $payload, $signature, $now);
         if (!$verdict->granted) {
-            $out('✗ ' . (string) $verdict->reason);
-
-            return 1;
+            return $this->refuseSignature($out, '✗ ' . (string) $verdict->reason);
         }
 
         // And carried, not just printed: the verdict used to end at that banner, which left a
@@ -199,9 +192,32 @@ final class CliRunner
             return new GrantedAuthorization($authorization, $verdict->signer, $payload, $signature);
         }
 
-        $out('The verified signature did not produce a usable authorization receipt.');
+        return $this->refuseSignature($out, 'The verified signature did not produce a usable authorization receipt.');
+    }
+
+    /** @param callable(string): void $out */
+    private function refuseSignature(callable $out, string ...$lines): int
+    {
+        if ($this->renderer instanceof JsonCliRenderer) {
+            $lines = $this->renderer->presentError(implode("\n", $lines));
+        }
+        foreach ($lines as $line) {
+            $out($line);
+        }
 
         return 1;
+    }
+
+    /** @param callable(string): void $out */
+    private function signatureNotice(callable $out, string $message): void
+    {
+        if ($this->renderer instanceof JsonCliRenderer) {
+            file_put_contents('php://stderr', $message . PHP_EOL, FILE_APPEND);
+
+            return;
+        }
+
+        $out($message);
     }
 
     /**
@@ -291,10 +307,11 @@ final class CliRunner
                 // A key missing from the keyring is not a tampered receipt (greenhouse evidence/1071, B9): say
                 // which it was, and the one step that fits it.
                 $why = $cited instanceof SignatureRefusal ? 'its signature does not verify: ' . $cited->sentence() : $cited;
-                $out('✗ This call continues a signed sequence, and its receipt no longer holds: ' . $why . '.');
-                $out('  Nothing ran. ' . ($cited instanceof SignatureRefusal ? $cited->remedy() : 'Re-run with --sign to open the sequence again under a signature of today.'));
-
-                return 1;
+                return $this->refuseSignature(
+                    $out,
+                    '✗ This call continues a signed sequence, and its receipt no longer holds: ' . $why . '.',
+                    '  Nothing ran. ' . ($cited instanceof SignatureRefusal ? $cited->remedy() : 'Re-run with --sign to open the sequence again under a signature of today.'),
+                );
             }
             try {
                 $authority = $this->signerAuthority?->__invoke($cited['signer']) ?? $authority;
@@ -321,7 +338,7 @@ final class CliRunner
                 channel: 'cli',
                 authorizationId: $cited['receipt'],
             );
-            $out('✓ continuing under the signature of ' . $cited['signer']->principal() . ' (' . substr($cited['receipt'], 0, 19) . '…)');
+            $this->signatureNotice($out, '✓ continuing under the signature of ' . $cited['signer']->principal() . ' (' . substr($cited['receipt'], 0, 19) . '…)');
             $this->receipts->cited($sequence, $op->name, $cited['receipt']);
         } elseif (Consent::demanded($op, $input) || $signing) {
             // The input has to be derived first now, which is the whole reason the order changed:
@@ -361,7 +378,7 @@ final class CliRunner
                 authorizationId: 'sha256:' . hash('sha256', $authorized->payload),
             );
             // Publish only after both checks passed: a refused caller must leave no usable grant.
-            $out('✓ authorized by ' . $authorized->signer->principal());
+            $this->signatureNotice($out, '✓ authorized by ' . $authorized->signer->principal());
             $container->registerService(GrantedAuthorization::class, $authorized);
             $granted = $authorized;
         }
@@ -516,7 +533,7 @@ final class CliRunner
                 $this->receipts->settled($sequence, $op->name, $result);
             }
         } catch (\Throwable $error) {
-            $out('  (the signature could not be kept for this sequence — the next call will ask for --sign: ' . $error->getMessage() . ')');
+            $this->signatureNotice($out, '  (the signature could not be kept for this sequence — the next call will ask for --sign: ' . $error->getMessage() . ')');
         }
     }
 

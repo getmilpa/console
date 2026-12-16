@@ -19,6 +19,9 @@ use Milpa\Command\Effect\Subject;
 use Milpa\Command\InvocationContext;
 use Milpa\Command\Operation;
 use Milpa\Console\CliRunner;
+use Milpa\Console\Rendering\CliRenderer;
+use Milpa\Console\Rendering\JsonCliRenderer;
+use Milpa\Console\Rendering\PlainTextCliRenderer;
 use Milpa\Console\SequenceReceipts;
 use Milpa\Console\Testing\SignsOperations;
 use Milpa\Interfaces\Di\DIContainerInterface;
@@ -157,11 +160,12 @@ final class CliSequenceReceiptTest extends TestCase
     }
 
     /** @param list<string> $scopes */
-    private function runner(SequenceReceipts $book, array $scopes = ['agent:run'], ?SignatureVerifier $verifier = null): CliRunner
+    private function runner(SequenceReceipts $book, array $scopes = ['agent:run'], ?SignatureVerifier $verifier = null, CliRenderer $renderer = new PlainTextCliRenderer()): CliRunner
     {
         return new CliRunner(
             signer: $this->signer(),
             authorizer: $this->authorizer(),
+            renderer: $renderer,
             signerAuthority: static fn (VerifiedSigner $s): ToolContext => new ToolContext(principal: 'key:' . $s->fingerprint, channel: 'cli', scopes: $scopes),
             callerAuthority: ToolContext::cli(),
             verifier: $verifier ?? $this->verifier(),
@@ -202,6 +206,27 @@ final class CliSequenceReceiptTest extends TestCase
 
         self::assertArrayHasKey('s1', $book->kept);
         self::assertSame(self::SEAT, $book->kept['s1']['fingerprint']);
+    }
+
+    public function testJsonReturnsOneDocumentWhenSigningResigningAndCitingAReceipt(): void
+    {
+        $book = $this->book();
+        $runner = $this->runner($book, renderer: new JsonCliRenderer());
+        foreach ([['--sign'], ['--sign'], []] as $flags) {
+            [$exit, $out] = $this->invoke($runner, $this->driver(), ['--session=s1', '--prompt=continue', ...$flags]);
+            self::assertSame(0, $exit);
+            self::assertSame(['ok' => true, 'result' => ['ok' => true, 'done' => false]], json_decode($out, true, 8, JSON_THROW_ON_ERROR));
+        }
+        self::assertCount(3, $this->calls);
+        self::assertCount(1, $book->citations);
+
+        $book->kept['s1']['payload'] = str_replace('continue', 'changed', $book->kept['s1']['payload']);
+        [$exit, $out] = $this->invoke($runner, $this->driver(), ['--session=s1']);
+        self::assertSame(1, $exit);
+        $refusal = json_decode($out, true, 8, JSON_THROW_ON_ERROR);
+        self::assertFalse($refusal['ok']);
+        self::assertStringContainsString('does not verify', $refusal['error']);
+        self::assertCount(3, $this->calls);
     }
 
     public function testAResumeWithoutSignatureRunsUnderTheSeatThatOpenedIt(): void
@@ -612,6 +637,10 @@ final class CliSequenceReceiptTest extends TestCase
 
         self::assertSame(0, $exit, 'the call itself ran');
         self::assertStringContainsString('the next call will ask for --sign', $out);
+
+        [$exit, $out] = $this->invoke($this->runner($book, renderer: new JsonCliRenderer()), $this->driver(), ['--session=s1', '--sign']);
+        self::assertSame(0, $exit);
+        self::assertTrue(json_decode($out, true, 8, JSON_THROW_ON_ERROR)['ok']);
     }
 
     public function testTheBookHearsHowACitedLegEndedAndTheEndedSequenceSignsAgain(): void

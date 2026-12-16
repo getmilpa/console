@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.26.1](https://github.com/getmilpa/console/compare/v0.26.0...v0.26.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* **console:** protect matched path parameters and signed JSON output ([#119](https://github.com/getmilpa/console/issues/119)) ([c3dfbb6](https://github.com/getmilpa/console/commit/c3dfbb6f3c89f3051edca62acad0a46f96fb60b2))
+
 ## [0.26.0](https://github.com/getmilpa/console/compare/v0.25.3...v0.26.0) (2026-12-16)
 
 

@@ -118,7 +118,10 @@ final class SchemaCoercer
                 return "field '{$name}': string too long (max: {$spec['maxLength']})";
             }
             if (isset($spec['pattern']) && \is_string($spec['pattern']) && $spec['pattern'] !== '') {
-                $regex = '/' . str_replace('/', '\\/', $spec['pattern']) . '/u';
+                if ($this->isPcreDelimited($spec['pattern'])) {
+                    return "field '{$name}': invalid pattern (remove outer PCRE delimiters)";
+                }
+                $regex = $this->delimitPattern($spec['pattern']);
                 $matched = @preg_match($regex, $value);
                 if ($matched === false) {
                     return "field '{$name}': invalid pattern";
@@ -337,5 +340,29 @@ final class SchemaCoercer
             return false;
         }
         throw new \InvalidArgumentException('expected a boolean');
+    }
+
+    private function isPcreDelimited(string $pattern): bool
+    {
+        if (preg_match('/^([\/~#])(.+)\1([imsxuADUJ]*)$/s', $pattern, $match) !== 1) {
+            return false;
+        }
+        $delimiter = $match[1];
+        $body = $match[2];
+        $flags = $match[3];
+        if (preg_match('/(?<!\\\\)(?:\\\\\\\\)*' . preg_quote($delimiter, '/') . '/', $body) === 1) {
+            return false;
+        }
+
+        return $flags !== ''
+            || preg_match('/^(?:\^|\\\\A)|(?<!\\\\)(?:\\\\\\\\)*(?:\$|\\\\[zZ])$/', $body) === 1
+            || str_contains($body, '\\' . $delimiter);
+    }
+
+    private function delimitPattern(string $raw): string
+    {
+        $escaped = preg_replace('/((?:^|[^\\\\])(?:\\\\\\\\)*)\//', '$1\\/', $raw);
+
+        return '/' . ($escaped ?? str_replace('/', '\\/', $raw)) . '/u';
     }
 }

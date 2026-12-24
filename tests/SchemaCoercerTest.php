@@ -401,4 +401,39 @@ final class SchemaCoercerTest extends TestCase
             self::assertSame(["field 'code': invalid pattern"], $e->errors);
         }
     }
+
+    public function testPcreDelimitedPatternFailsClosedAndEscapedSlashesKeepParity(): void
+    {
+        $delimitedSchema = [
+            'type' => 'object',
+            'properties' => [
+                'starts_at' => ['type' => 'string', 'pattern' => '/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z\z/'],
+            ],
+        ];
+
+        try {
+            $this->coercer->coerce($delimitedSchema, ['starts_at' => '2026-12-24T10:00Z']);
+            self::fail('Expected PCRE-delimited pattern to fail coercion.');
+        } catch (SchemaCoercionException $e) {
+            self::assertSame(["field 'starts_at': invalid pattern (remove outer PCRE delimiters)"], $e->errors);
+        }
+
+        $rawSchema = [
+            'type' => 'object',
+            'properties' => [
+                'starts_at' => ['type' => 'string', 'pattern' => '\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z\z'],
+                'route' => ['type' => 'string', 'pattern' => '^a\/b$'],
+                'path_hint' => ['type' => 'string', 'pattern' => '/api/v1/i'],
+            ],
+        ];
+
+        $out = $this->coercer->coerce($rawSchema, [
+            'starts_at' => '2026-12-24T10:00Z',
+            'route' => 'a/b',
+            'path_hint' => '/api/v1/i',
+        ]);
+        self::assertSame('2026-12-24T10:00Z', $out['starts_at']);
+        self::assertSame('a/b', $out['route']);
+        self::assertSame('/api/v1/i', $out['path_hint']);
+    }
 }

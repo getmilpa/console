@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.26.2](https://github.com/getmilpa/console/compare/v0.26.1...v0.26.2) (2026-12-24)
+
+
+### Bug Fixes
+
+* **coercer:** reject PCRE-delimited JSON Schema patterns fail-closed ([#123](https://github.com/getmilpa/console/issues/123)) ([d4e2784](https://github.com/getmilpa/console/commit/d4e2784feb2fcda2186cce77ddd6f1bcf167d46f))
+
 ## [0.26.1](https://github.com/getmilpa/console/compare/v0.26.0...v0.26.1) (2026-12-16)
 
 

@@ -162,6 +162,7 @@ scopes nor a permission never touches any of this.
 |---|---|---|
 | the operation answered | `201` if it mutates, `200` if it reads | its result |
 | the operation ran and answered **no** — a boolean `ok: false` at the root of its result | `409` | its result, untouched |
+| the body was declared as JSON and is not | `400` | `{ok: false, error: "invalid_json", message}` |
 | the input did not fit the declared schema | `422` | `{errors}` |
 | a mutating operation that asks for consent, first call | `428` | `{requires_confirmation, confirm_token}` |
 | a listener stopped it before it ran | `409` | `{error, code: "MILPA_OPERATION_STOPPED"}` — no `ok` |

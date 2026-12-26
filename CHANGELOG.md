@@ -1,6 +1,19 @@
 # Changelog
 
 
+## [0.27.0](https://github.com/getmilpa/console/compare/v0.26.2...v0.27.0) (2026-12-26)
+
+
+### Features
+
+* **http:** answer a declared refusal with its own status ([d92cec5](https://github.com/getmilpa/console/commit/d92cec5b3f5fce4a0a30de314c1d4ceb2e5eb0cc))
+* **http:** answer declared boundary refusals with 4xx and reject invalid JSON bodies ([1f0123a](https://github.com/getmilpa/console/commit/1f0123a01d3eb6f52a6de6fdc3cb5d6233b952b3))
+
+
+### Bug Fixes
+
+* **http:** refuse a body declared as JSON that is not JSON ([c3565ce](https://github.com/getmilpa/console/commit/c3565ce72632171f6551c8965a88bc065baa807e))
+
 ## [0.26.2](https://github.com/getmilpa/console/compare/v0.26.1...v0.26.2) (2026-12-24)
 
 

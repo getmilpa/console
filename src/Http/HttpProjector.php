@@ -77,6 +77,10 @@ use Psr\Log\LoggerInterface;
  * {@see self::ANSWERED_NO} when what it answered is a negative verdict — a boolean `ok: false` at the root of its
  * result, the convention {@see OperationRunner::verdict()} owns and the terminal's exit code already honours. The
  * body is the operation's own either way.
+ *
+ * A call that never got that far says why too. An {@see OperationRefusedException} is the house's decision, and
+ * answers with the status, the code and the message it carries.
+ * Any other exception is a failure, and its 500 repeats nothing of it.
  */
 final class HttpProjector implements SurfaceProjector
 {
@@ -276,6 +280,10 @@ final class HttpProjector implements SurfaceProjector
             // Detenida por un listener: 409, porque no es culpa de quien llamó ni un error del
             // servidor — es un estado que impide correrla ahora.
             return $this->json(409, ['error' => $e->getMessage(), 'code' => 'MILPA_OPERATION_STOPPED']);
+        } catch (OperationRefusedException $e) {
+            // The house said no and wrote the sentence for the caller. BEFORE the catch below, which would
+            // answer the same decision as a 500 and keep the reason to itself.
+            return $this->refused($e->httpStatus, $e->errorCode, $e->getMessage());
         } catch (\Throwable $e) {
             return $this->failed($request, $op, $e);
         }
@@ -494,6 +502,24 @@ final class HttpProjector implements SurfaceProjector
         }
 
         return $this->json(500, ['ok' => false, 'error' => 'internal_error', 'reference' => $reference]);
+    }
+
+    /**
+     * The 4xx of a call that was turned away before it could answer: a code for the program, a sentence for
+     * the person. Never stored by a cache, because the next attempt — signed, repaired — may be let through.
+     *
+     * The sentence may quote text nobody checked, so bytes that are not UTF-8 are substituted: refusing to
+     * encode them would send an empty body and lose the code with them.
+     */
+    private function refused(int $status, string $error, string $message): ResponseInterface
+    {
+        return $this->responses->createResponse($status)
+            ->withHeader('Content-Type', 'application/json; charset=utf-8')
+            ->withHeader('Cache-Control', 'no-store')
+            ->withBody($this->streams->createStream((string) json_encode(
+                ['ok' => false, 'error' => $error, 'message' => $message],
+                \JSON_INVALID_UTF8_SUBSTITUTE,
+            )));
     }
 
     private function json(int $status, mixed $data): ResponseInterface

@@ -165,13 +165,29 @@ scopes nor a permission never touches any of this.
 | the input did not fit the declared schema | `422` | `{errors}` |
 | a mutating operation that asks for consent, first call | `428` | `{requires_confirmation, confirm_token}` |
 | a listener stopped it before it ran | `409` | `{error, code: "MILPA_OPERATION_STOPPED"}` — no `ok` |
-| the operation threw | `500` | `{ok: false, error: "internal_error", reference}` — the message stays in the log |
+| the house refused it: an `OperationRefusedException` from the boundary or the handler | its own, `403` by default | `{ok: false, error, message}` |
+| the operation threw anything else | `500` | `{ok: false, error: "internal_error", reference}` — the message stays in the log |
 
 `ok: false` is the verdict `OperationRunner::verdict()` reads for every surface — the terminal exits 1
 on it — so over HTTP a refusal is no longer a `201`: a client that looks only at the status
 (`curl -f`, `fetch`'s `response.ok`, a CI) sees that the house said no, and one that reads the body
 finds the same sentence it always found. `409` and not `422`, so a caller can tell «fix your request»
 from «the house answered no». A result with no `ok`, or an `ok` that is not a boolean, is not a verdict.
+
+**A refusal is not a failure.** An `OperationBoundary` or a handler that decides not to run a call says so
+with `OperationRefusedException`, and the client reads the reason instead of a `500`:
+
+```php
+use Milpa\Console\Http\OperationRefusedException;
+
+throw new OperationRefusedException('This operation needs a signature.', 403, 'signature_required');
+throw new OperationRefusedException('Absorb the standing first.', 409, 'standing_not_absorbed');
+```
+
+The status is any client error, from `400` to `499`, and the answer carries `Cache-Control: no-store`.
+**The message reaches the client**, so write it for them and pass a caught exception as `previous`, which
+is never sent. It extends `\RuntimeException`, so code that already catches a refusal still does. Every
+other exception, a plain `\RuntimeException` included, stays a `500` that repeats nothing of it.
 
 When an HTTP operation delegates work to tools, its handler can accept a third optional argument,
 `?Milpa\ToolRuntime\Contracts\ToolContext $authority`. The projector builds it from the authenticated request

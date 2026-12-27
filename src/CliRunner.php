@@ -26,6 +26,7 @@ use Milpa\Console\Rendering\JsonCliRenderer;
 use Milpa\Console\Rendering\PlainTextCliRenderer;
 use Milpa\Interfaces\Di\DIContainerInterface;
 use Milpa\Console\Identity\AuthorizationLedger;
+use Milpa\Console\Identity\SignedEffectAuditLog;
 use Milpa\Plugin\Contracts\AppRoot;
 use Milpa\ToolRuntime\Identity\FileNonceLedger;
 use Milpa\ToolRuntime\Identity\ExplainsRefusal;
@@ -82,6 +83,9 @@ final class CliRunner
         // THE BOOK OF SEQUENCE RECEIPTS (greenhouse decisions/0500). Null keeps the door exactly as
         // it was: every call that needs a signature asks for one, and a signed call leaves nothing.
         private readonly ?SequenceReceipts $receipts = null,
+        // TWO-ENTRY AUDIT LEDGER FOR SIGNED EFFECTS (greenhouse decisions/0675). When omitted,
+        // resolved automatically from AppRoot when registered in the container.
+        private readonly ?SignedEffectAuditLog $auditLog = null,
     ) {
     }
 
@@ -383,6 +387,30 @@ final class CliRunner
             $granted = $authorized;
         }
 
+        $auditLog = null;
+        $auditIntentId = null;
+        $auditSigner = $granted !== null ? $granted->signer : ($cited !== null ? $cited['signer'] : null);
+        if ($auditSigner !== null) {
+            $auditLog = $this->resolveAuditLog($container);
+            if ($auditLog !== null) {
+                try {
+                    $auditIntentId = $auditLog->recordIntent(
+                        $op->name,
+                        $auditSigner,
+                        $context->authorizationId ?? '',
+                        $input,
+                        'cli',
+                    );
+                } catch (\Throwable $auditError) {
+                    return $this->refuseSignature(
+                        $out,
+                        '✗ Signed-effect audit intent could not be recorded; nothing ran.',
+                        '  ' . $auditError->getMessage(),
+                    );
+                }
+            }
+        }
+
         // Por el runner y no a mano: es la única costura por la que pasan las cuatro superficies, y
         // por lo tanto el único lugar donde un gancho ve TODO. Cuando esto resolvía el handler por su
         // cuenta, un listener que auditaba una operación que muta la veía por MCP y no aquí.
@@ -390,6 +418,7 @@ final class CliRunner
             /** @var mixed $result */
             $result = (new OperationRunner($container, $this->dispatcher))->run($op, $input, 'cli', $context, $authority);
         } catch (OperationStoppedException $e) {
+            $this->recordAuditOutcome($auditLog, $auditIntentId, $op->name, $auditSigner, 'stopped', 1, get_debug_type($e));
             $this->settleReceipt($sequence, $op, $granted, $cited, null, $out);
             foreach ($this->renderer->presentError($e->getMessage()) as $linea) {
                 $out($linea);
@@ -397,6 +426,7 @@ final class CliRunner
 
             return 1;
         } catch (\Throwable $e) {
+            $this->recordAuditOutcome($auditLog, $auditIntentId, $op->name, $auditSigner, 'error', 1, get_debug_type($e));
             $this->settleReceipt($sequence, $op, $granted, $cited, null, $out);
             foreach ($this->renderer->presentError($e->getMessage()) as $linea) {
                 $out($linea);
@@ -410,15 +440,50 @@ final class CliRunner
         // con que un handler dice «ya reporté yo». Todo lo demás va al renderer, incluido `null` —
         // que devuelve cero líneas, no una línea vacía.
         if (\is_int($result)) {
+            $this->recordAuditOutcome($auditLog, $auditIntentId, $op->name, $auditSigner, $result === 0 ? 'ok' : 'refused', $result);
+
             return $result;
         }
 
         $ok = OperationRunner::verdict($result);
+        $exitCode = $ok ? 0 : 1;
+        $this->recordAuditOutcome($auditLog, $auditIntentId, $op->name, $auditSigner, $ok ? 'ok' : 'refused', $exitCode);
         foreach ($this->renderer->present($result, $ok) as $linea) {
             $out($linea);
         }
 
-        return $ok ? 0 : 1;
+        return $exitCode;
+    }
+
+    private function resolveAuditLog(DIContainerInterface $container): ?SignedEffectAuditLog
+    {
+        if ($this->auditLog !== null) {
+            return $this->auditLog;
+        }
+        $root = $container->has(AppRoot::class) ? $container->get(AppRoot::class) : null;
+
+        return $root instanceof AppRoot && trim($root->path) !== ''
+            ? SignedEffectAuditLog::under($root)
+            : null;
+    }
+
+    private function recordAuditOutcome(
+        ?SignedEffectAuditLog $auditLog,
+        ?string $intentId,
+        string $operation,
+        ?VerifiedSigner $signer,
+        string $status,
+        int $exitCode,
+        ?string $errorType = null,
+    ): void {
+        if ($auditLog === null || $intentId === null || $signer === null) {
+            return;
+        }
+        try {
+            $auditLog->recordOutcome($intentId, $operation, $signer, $status, $exitCode, $errorType);
+        } catch (\Throwable) {
+            // Outcome write failure after execution must not mask the operation's outcome.
+        }
     }
 
     /**

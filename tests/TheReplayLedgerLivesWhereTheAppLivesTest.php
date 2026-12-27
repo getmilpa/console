@@ -23,6 +23,7 @@ use Milpa\Command\Effect\Subject;
 use Milpa\Command\Operation;
 use Milpa\Console\CliRunner;
 use Milpa\Console\Identity\AuthorizationLedger;
+use Milpa\Console\Identity\SignedEffectAuditLog;
 use Milpa\Console\OperationSigner;
 use Milpa\Interfaces\Di\DIContainerInterface;
 use Milpa\Plugin\Contracts\AppRoot;
@@ -85,10 +86,14 @@ final class TheReplayLedgerLivesWhereTheAppLivesTest extends TestCase
         $code = $this->runSigned($this->containerWithRoot(), 'a-fixed-nonce');
 
         self::assertSame(0, $code, implode("\n", $this->out));
+        $appRoot = new AppRoot($this->root);
         self::assertSame(
-            [AuthorizationLedger::under(new AppRoot($this->root))],
+            [
+                \dirname(SignedEffectAuditLog::under($appRoot)->path()),
+                AuthorizationLedger::under($appRoot),
+            ],
             $this->ledgerDirectoriesUnder($this->root),
-            'the spent nonce has to be recorded under the root the app declared',
+            'the spent nonce and signed-effect audit ledger have to be recorded under the root the app declared',
         );
         self::assertCount(1, $this->spentNonces(), 'exactly one authorization was spent');
 
@@ -99,6 +104,11 @@ final class TheReplayLedgerLivesWhereTheAppLivesTest extends TestCase
             [],
             glob(\dirname(__DIR__) . '/storage/authorizations/*') ?: [],
             'nothing may be written beside this package',
+        );
+        self::assertSame(
+            [],
+            glob(\dirname(__DIR__) . '/storage/audit/*') ?: [],
+            'no signed-effect audit ledger may be written beside this package',
         );
     }
 

@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [0.28.0](https://github.com/getmilpa/console/compare/v0.27.0...v0.28.0) (2026-12-27)
+
+
+### Features
+
+* **audit:** record two-entry fail-closed audit ledger for signed CLI effects ([004ba50](https://github.com/getmilpa/console/commit/004ba5068a91800983c373bb4cbc199611ffe034))
+
 ## [0.27.0](https://github.com/getmilpa/console/compare/v0.26.2...v0.27.0) (2026-12-26)
 
 
